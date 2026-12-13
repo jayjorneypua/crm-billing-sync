@@ -6,51 +6,70 @@ using NpgsqlTypes;
 const string CrmConnectionString = "Server=localhost;Database=SyncCrm;Integrated Security=true;TrustServerCertificate=true";
 const string BillingConnectionString = "Host=localhost;Database=billing;Username=postgres";
 
+using SqlConnection crm = new SqlConnection(CrmConnectionString);
 using NpgsqlConnection billing = new NpgsqlConnection(BillingConnectionString);
+crm.Open();
 billing.Open();
 
-// where did we stop last time (NULL = never synced = full load)
-long? since = GetWatermark(billing);
+CrmToBilling();
+BillingToCrm();
 
-(long To, string? Changes) batch;
-try
+void CrmToBilling()
 {
-    batch = GetCrmChanges(since);
-}
-catch (SqlException ex) when (ex.Number == 50001)
-{
-    // change tracking history was cleaned up, start over with a full load
-    Console.WriteLine("history gone, doing a full load");
-    since = null;
-    batch = GetCrmChanges(null);
-}
+    long? since = GetBillingWatermark();
 
-// upsert + watermark move happen in one function call = one transaction
-using (NpgsqlCommand apply = new NpgsqlCommand("SELECT apply_customers(@changes, @to)", billing))
-{
-    NpgsqlParameter changesParam = apply.Parameters.Add("changes", NpgsqlDbType.Jsonb);
-    if (batch.Changes == null)
+    (long To, string? Changes) batch;
+    try
     {
-        changesParam.Value = DBNull.Value;
+        batch = GetCrmChanges(since);
     }
-    else
+    catch (SqlException ex) when (ex.Number == 50001)
     {
-        changesParam.Value = batch.Changes;
+        // change tracking history was cleaned up, start over with a full load
+        Console.WriteLine("history gone, doing a full load");
+        since = null;
+        batch = GetCrmChanges(null);
     }
+
+    // upsert + watermark move happen in one function call = one transaction
+    using NpgsqlCommand apply = new NpgsqlCommand("SELECT apply_customers(@changes, @to)", billing);
+    apply.Parameters.Add("changes", NpgsqlDbType.Jsonb).Value = ToDbValue(batch.Changes);
     apply.Parameters.Add("to", NpgsqlDbType.Bigint).Value = batch.To;
+    int rows = Convert.ToInt32(apply.ExecuteScalar());
+
+    Console.WriteLine($"crm_to_billing: since {Describe(since)}, to {batch.To}, rows {rows}");
+}
+
+void BillingToCrm()
+{
+    long? since = GetCrmWatermark();
+
+    long to;
+    string? changes = null;
+    using (NpgsqlCommand read = new NpgsqlCommand("SELECT to_ver, changes::text FROM get_customer_changes(@since)", billing))
+    {
+        read.Parameters.Add("since", NpgsqlDbType.Bigint).Value = ToDbValue(since);
+        using NpgsqlDataReader reader = read.ExecuteReader();
+        reader.Read();
+        to = reader.GetInt64(0);
+        if (reader.IsDBNull(1) == false)
+        {
+            changes = reader.GetString(1);
+        }
+    }
+
+    using SqlCommand apply = new SqlCommand("sync.ApplyCustomers", crm);
+    apply.CommandType = CommandType.StoredProcedure;
+    apply.Parameters.Add("@Changes", SqlDbType.NVarChar, -1).Value = ToDbValue(changes);
+    apply.Parameters.Add("@To", SqlDbType.BigInt).Value = to;
     apply.ExecuteNonQuery();
+
+    Console.WriteLine($"billing_to_crm: since {Describe(since)}, to {to}");
 }
 
-string sinceText = "full load";
-if (since.HasValue)
+long? GetBillingWatermark()
 {
-    sinceText = since.Value.ToString();
-}
-Console.WriteLine($"crm_to_billing done: since {sinceText}, to {batch.To}");
-
-long? GetWatermark(NpgsqlConnection connection)
-{
-    using NpgsqlCommand command = new NpgsqlCommand("SELECT get_watermark('crm_to_billing')", connection);
+    using NpgsqlCommand command = new NpgsqlCommand("SELECT get_watermark('crm_to_billing')", billing);
     object? result = command.ExecuteScalar();
     if (result == null || result == DBNull.Value)
     {
@@ -59,23 +78,27 @@ long? GetWatermark(NpgsqlConnection connection)
     return Convert.ToInt64(result);
 }
 
+long? GetCrmWatermark()
+{
+    using SqlCommand command = new SqlCommand("sync.GetWatermark", crm);
+    command.CommandType = CommandType.StoredProcedure;
+    command.Parameters.Add("@Direction", SqlDbType.NVarChar, 50).Value = "billing_to_crm";
+    SqlParameter lastParam = command.Parameters.Add("@LastVersion", SqlDbType.BigInt);
+    lastParam.Direction = ParameterDirection.Output;
+    command.ExecuteNonQuery();
+
+    if (lastParam.Value == DBNull.Value)
+    {
+        return null;
+    }
+    return (long)lastParam.Value;
+}
+
 (long To, string? Changes) GetCrmChanges(long? sinceVersion)
 {
-    using SqlConnection crm = new SqlConnection(CrmConnectionString);
-    crm.Open();
-
     using SqlCommand command = new SqlCommand("sync.GetCustomerChanges", crm);
     command.CommandType = CommandType.StoredProcedure;
-
-    SqlParameter sinceParam = command.Parameters.Add("@Since", SqlDbType.BigInt);
-    if (sinceVersion.HasValue)
-    {
-        sinceParam.Value = sinceVersion.Value;
-    }
-    else
-    {
-        sinceParam.Value = DBNull.Value;
-    }
+    command.Parameters.Add("@Since", SqlDbType.BigInt).Value = ToDbValue(sinceVersion);
 
     SqlParameter toParam = command.Parameters.Add("@To", SqlDbType.BigInt);
     toParam.Direction = ParameterDirection.Output;
@@ -91,4 +114,22 @@ long? GetWatermark(NpgsqlConnection connection)
         changes = (string)changesParam.Value;
     }
     return ((long)toParam.Value, changes);
+}
+
+object ToDbValue(object? value)
+{
+    if (value == null)
+    {
+        return DBNull.Value;
+    }
+    return value;
+}
+
+string Describe(long? version)
+{
+    if (version.HasValue)
+    {
+        return version.Value.ToString();
+    }
+    return "start";
 }

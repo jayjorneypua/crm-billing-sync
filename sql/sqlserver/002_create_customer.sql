@@ -1,24 +1,30 @@
 USE SyncCrm
 GO
 
-IF OBJECT_ID(N'dbo.Customer') IS NULL
-CREATE TABLE dbo.Customer (
-	CustomerID       int            NOT NULL PRIMARY KEY
-  , CustomerName     nvarchar(100)  NOT NULL
-  , PhoneNumber      nvarchar(20)   NOT NULL
-  , WebsiteURL       nvarchar(256)  NOT NULL
-  , AddressLine1     nvarchar(60)   NOT NULL
-  , AddressLine2     nvarchar(60)   NULL
-  , PostalCode       nvarchar(10)   NOT NULL
-  , CreditLimit      decimal(18,2)  NULL
-  , IsOnCreditHold   bit            NOT NULL
-  , PaymentDays      int            NOT NULL
-  , RowVer           rowversion
-)
+IF OBJECT_ID(N'dbo.Customer') IS NOT NULL BEGIN
+	PRINT N'dropping dbo.Customer'
+	DROP TABLE dbo.Customer
+END
 GO
 
--- seed from WideWorldImporters, only when the table is empty
-IF NOT EXISTS (SELECT 1 FROM dbo.Customer)
+PRINT N'creating dbo.Customer'
+CREATE TABLE dbo.Customer (
+	CustomerID		int				NOT NULL PRIMARY KEY
+  , CustomerName	nvarchar(100)	NOT NULL
+  , PhoneNumber		nvarchar(20)	NOT NULL
+  , WebsiteURL		nvarchar(256)	NOT NULL
+  , AddressLine1	nvarchar(60)	NOT NULL
+  , AddressLine2	nvarchar(60)	NULL
+  , PostalCode		nvarchar(10)	NOT NULL
+  , CreditLimit		decimal(18,2)	NULL
+  , IsOnCreditHold	bit				NOT NULL
+  , PaymentDays		int				NOT NULL
+  , RowVer			rowversion
+)
+PRINT N'done creating dbo.Customer'
+GO
+
+-- seed from WideWorldImporters
 INSERT INTO dbo.Customer (
 	CustomerID
   , CustomerName
@@ -32,16 +38,17 @@ INSERT INTO dbo.Customer (
   , PaymentDays
 )
 SELECT
-	c.CustomerID
-  , c.CustomerName
-  , c.PhoneNumber
-  , c.WebsiteURL
-  , c.DeliveryAddressLine1
-  , c.DeliveryAddressLine2
-  , c.DeliveryPostalCode
-  , c.CreditLimit
-  , c.IsOnCreditHold
-  , c.PaymentDays
+	SourceCustomer.CustomerID
+  , SourceCustomer.CustomerName
+  , SourceCustomer.PhoneNumber
+  , SourceCustomer.WebsiteURL
+  , SourceCustomer.DeliveryAddressLine1
+  , SourceCustomer.DeliveryAddressLine2
+  , SourceCustomer.DeliveryPostalCode
+  , SourceCustomer.CreditLimit
+  , SourceCustomer.IsOnCreditHold
+  , SourceCustomer.PaymentDays
 FROM
-	WideWorldImporters.Sales.Customers AS c
+	WideWorldImporters.Sales.Customers AS SourceCustomer
+PRINT CONCAT(N'inserted ', @@ROWCOUNT, N' rows into dbo.Customer')
 GO
