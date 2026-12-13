@@ -40,6 +40,43 @@ BEGIN
 	-- tag our writes so they don't echo back to SQL Server
 	PERFORM set_config('app.source', 'sync', true);
 
+		-- one side deleted the customer, the other edited it: log it, nobody wins
+	INSERT INTO sync_conflict (customer_id, conflict_type)
+	SELECT
+		crm_row."CustomerID"
+	  , 'delete_vs_edit'
+	FROM
+		jsonb_to_recordset(coalesce(p_changes, '[]'::jsonb)) AS crm_row (
+			"op"			text
+		  , "CustomerID"	integer
+		)
+	LEFT JOIN customer AS billing_customer
+		ON billing_customer.customer_id = crm_row."CustomerID"
+	WHERE
+		-- CRM deleted it and billing still has it, or CRM edited it and billing deleted it
+		(
+			(crm_row."op" = 'D' AND billing_customer.customer_id IS NOT NULL)
+			OR (crm_row."op" = 'U' AND billing_customer.customer_id IS NULL)
+		)
+		-- billing did the other half and hasn't sent it to CRM yet
+		AND EXISTS (
+			SELECT 1
+			FROM customer_change AS billing_change
+			WHERE
+				billing_change.customer_id = crm_row."CustomerID"
+				AND billing_change.change_id > coalesce(p_billing_since, 0)
+				AND billing_change.source = 'user'
+				AND billing_change.operation = CASE WHEN crm_row."op" = 'D' THEN 'U' ELSE 'D' END
+		)
+		AND NOT EXISTS (
+			SELECT 1
+			FROM sync_conflict AS frozen_conflict
+			WHERE
+				frozen_conflict.customer_id = crm_row."CustomerID"
+				AND frozen_conflict.conflict_type = 'delete_vs_edit'
+				AND frozen_conflict.resolved_at IS NULL
+		);
+
 	-- both sides changed the address since the last sync: log it, nobody wins
 	INSERT INTO sync_conflict (
 		customer_id
@@ -49,6 +86,7 @@ BEGIN
 	  , billing_address_line1
 	  , billing_address_line2
 	  , billing_postal_code
+	  , conflict_type
 	)
 	SELECT
 		crm_row."CustomerID"
@@ -58,6 +96,7 @@ BEGIN
 	  , billing_customer.address_line1
 	  , billing_customer.address_line2
 	  , billing_customer.postal_code
+	  , 'address'
 	FROM
 		jsonb_to_recordset(coalesce(p_changes, '[]'::jsonb)) AS crm_row (
 			"op"				text
@@ -93,6 +132,7 @@ BEGIN
 			WHERE
 				open_conflict.customer_id = crm_row."CustomerID"
 				AND open_conflict.resolved_at IS NULL
+				AND open_conflict.conflict_type = 'address'
 		);
 
 
@@ -120,6 +160,15 @@ BEGIN
 		WHERE
 			crm_change."op" = 'D'
 			AND customer.customer_id = crm_change."CustomerID"
+			-- open delete vs edit conflict: keep the row until someone resolves it
+			AND NOT EXISTS (
+				SELECT 1
+				FROM sync_conflict AS frozen_conflict
+				WHERE
+					frozen_conflict.customer_id = crm_change."CustomerID"
+					AND frozen_conflict.conflict_type = 'delete_vs_edit'
+					AND frozen_conflict.resolved_at IS NULL
+			)
 		RETURNING 1
 	)
 	, upserted_customer AS (
@@ -154,8 +203,18 @@ BEGIN
 		LEFT JOIN sync_conflict AS open_conflict
 			ON open_conflict.customer_id = crm_change."CustomerID"
 			AND open_conflict.resolved_at IS NULL
+			AND open_conflict.conflict_type = 'address'
 		WHERE
 			crm_change."op" != 'D'
+			-- open delete vs edit conflict: don't bring back a row billing deleted
+			AND NOT EXISTS (
+				SELECT 1
+				FROM sync_conflict AS frozen_conflict
+				WHERE
+					frozen_conflict.customer_id = crm_change."CustomerID"
+					AND frozen_conflict.conflict_type = 'delete_vs_edit'
+					AND frozen_conflict.resolved_at IS NULL
+			)
 		-- existing row: take only CRM-owned and shared fields, billing keeps its credit fields
 		ON CONFLICT (customer_id) DO UPDATE
 		SET

@@ -25,6 +25,15 @@ LANGUAGE plpgsql STABLE AS $$ BEGIN
 			change_id > coalesce(p_since, 0)
 			AND change_id <= to_ver
 			AND source != 'sync'
+			-- open delete vs edit conflict: hold everything until someone resolves it
+			AND NOT EXISTS (
+				SELECT 1
+				FROM sync_conflict AS frozen_conflict
+				WHERE
+					frozen_conflict.customer_id = customer_change.customer_id
+					AND frozen_conflict.conflict_type = 'delete_vs_edit'
+					AND frozen_conflict.resolved_at IS NULL
+			)
 	)
 
 	-- one row per changed customer, current values, D if it's gone
@@ -52,7 +61,8 @@ LANGUAGE plpgsql STABLE AS $$ BEGIN
 	-- open conflict: CRM keeps its address until someone resolves it
 	LEFT JOIN sync_conflict AS open_conflict
 		ON open_conflict.customer_id = changed_customer.customer_id
-		AND open_conflict.resolved_at IS NULL;
+		AND open_conflict.resolved_at IS NULL
+		AND open_conflict.conflict_type = 'address';
 
 END
 $$;
