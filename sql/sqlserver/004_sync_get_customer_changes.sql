@@ -66,6 +66,14 @@ AS BEGIN
 		  , Customer.CreditLimit
 		  , Customer.IsOnCreditHold
 		  , Customer.PaymentDays
+		  -- NULL = insert or every column changed, count it as touched
+		  , CAST(CASE
+				WHEN CustomerChange.SYS_CHANGE_COLUMNS IS NULL THEN 1
+				WHEN CHANGE_TRACKING_IS_COLUMN_IN_MASK(COLUMNPROPERTY(OBJECT_ID(N'dbo.Customer'), N'AddressLine1', 'ColumnId'), CustomerChange.SYS_CHANGE_COLUMNS) = 1 THEN 1
+				WHEN CHANGE_TRACKING_IS_COLUMN_IN_MASK(COLUMNPROPERTY(OBJECT_ID(N'dbo.Customer'), N'AddressLine2', 'ColumnId'), CustomerChange.SYS_CHANGE_COLUMNS) = 1 THEN 1
+				WHEN CHANGE_TRACKING_IS_COLUMN_IN_MASK(COLUMNPROPERTY(OBJECT_ID(N'dbo.Customer'), N'PostalCode', 'ColumnId'), CustomerChange.SYS_CHANGE_COLUMNS) = 1 THEN 1
+				ELSE 0
+			END AS bit) AS SharedChanged
 		FROM
 			CHANGETABLE(CHANGES dbo.Customer, @Since) AS CustomerChange
 		LEFT JOIN dbo.Customer AS Customer

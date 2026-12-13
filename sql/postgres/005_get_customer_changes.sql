@@ -1,7 +1,5 @@
-DO $$ BEGIN RAISE NOTICE 'dropping function get_customer_changes'; END $$;
 DROP FUNCTION IF EXISTS get_customer_changes(bigint);
 
-DO $$ BEGIN RAISE NOTICE 'creating function get_customer_changes'; END $$;
 -- billing changes for CRM, skips rows the sync itself wrote
 CREATE FUNCTION get_customer_changes (
 	p_since			bigint
@@ -43,14 +41,18 @@ LANGUAGE plpgsql STABLE AS $$ BEGIN
 		  , 'CreditLimit',		customer.credit_limit
 		  , 'IsOnCreditHold',	customer.is_on_credit_hold
 		  , 'PaymentDays',		customer.payment_days
+		  , 'HoldShared',		open_conflict.customer_id IS NOT NULL
 		))
 	INTO
 		changes
 	FROM
 		changed_customer
 	LEFT JOIN customer
-		ON customer.customer_id = changed_customer.customer_id;
+		ON customer.customer_id = changed_customer.customer_id
+	-- open conflict: CRM keeps its address until someone resolves it
+	LEFT JOIN sync_conflict AS open_conflict
+		ON open_conflict.customer_id = changed_customer.customer_id
+		AND open_conflict.resolved_at IS NULL;
 
 END
 $$;
-DO $$ BEGIN RAISE NOTICE 'done creating function get_customer_changes'; END $$

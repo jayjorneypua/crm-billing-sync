@@ -1,22 +1,17 @@
-DO $$ BEGIN RAISE NOTICE 'dropping function apply_customers'; END $$;
 DROP FUNCTION IF EXISTS apply_customers(jsonb, bigint);
+DROP FUNCTION IF EXISTS apply_customers(jsonb, bigint, bigint);
 
-DO $$ BEGIN RAISE NOTICE 'dropping function get_watermark'; END $$;
 DROP FUNCTION IF EXISTS get_watermark(text);
 
-DO $$ BEGIN RAISE NOTICE 'dropping table sync_watermark'; END $$;
 DROP TABLE IF EXISTS sync_watermark;
 
-DO $$ BEGIN RAISE NOTICE 'creating table sync_watermark'; END $$;
 -- where each sync direction stopped
 CREATE TABLE sync_watermark (
 	direction		text			NOT NULL PRIMARY KEY
   , last_version	bigint			NOT NULL
   , updated_at		timestamptz		NOT NULL DEFAULT now()
 );
-DO $$ BEGIN RAISE NOTICE 'done creating table sync_watermark'; END $$;
 
-DO $$ BEGIN RAISE NOTICE 'creating function get_watermark'; END $$;
 -- NULL = never synced, app does a full load
 CREATE FUNCTION get_watermark (
 	p_direction		text
@@ -30,13 +25,12 @@ LANGUAGE sql STABLE AS $$
 	WHERE
 		direction = p_direction
 $$;
-DO $$ BEGIN RAISE NOTICE 'done creating function get_watermark'; END $$;
 
-DO $$ BEGIN RAISE NOTICE 'creating function apply_customers'; END $$;
 -- apply a CRM batch and move the watermark, all in one transaction
 CREATE FUNCTION apply_customers (
 	p_changes		jsonb
   , p_to_ver		bigint
+  , p_billing_since bigint
 )
 RETURNS integer
 LANGUAGE plpgsql AS $$ DECLARE
@@ -45,6 +39,62 @@ BEGIN
 
 	-- tag our writes so they don't echo back to SQL Server
 	PERFORM set_config('app.source', 'sync', true);
+
+	-- both sides changed the address since the last sync: log it, nobody wins
+	INSERT INTO sync_conflict (
+		customer_id
+	  , crm_address_line1
+	  , crm_address_line2
+	  , crm_postal_code
+	  , billing_address_line1
+	  , billing_address_line2
+	  , billing_postal_code
+	)
+	SELECT
+		crm_row."CustomerID"
+	  , crm_row."AddressLine1"
+	  , crm_row."AddressLine2"
+	  , crm_row."PostalCode"
+	  , billing_customer.address_line1
+	  , billing_customer.address_line2
+	  , billing_customer.postal_code
+	FROM
+		jsonb_to_recordset(coalesce(p_changes, '[]'::jsonb)) AS crm_row (
+			"op"				text
+		  , "CustomerID"		integer
+		  , "AddressLine1"		varchar(60)
+		  , "AddressLine2"		varchar(60)
+		  , "PostalCode"		varchar(10)
+		  , "SharedChanged"		boolean
+		)
+	JOIN customer AS billing_customer
+		ON billing_customer.customer_id = crm_row."CustomerID"
+	WHERE
+		crm_row."op" = 'U'
+		AND crm_row."SharedChanged"
+		-- same address on both sides is not a conflict
+		AND (crm_row."AddressLine1", crm_row."AddressLine2", crm_row."PostalCode")
+			IS DISTINCT FROM
+			(billing_customer.address_line1, billing_customer.address_line2, billing_customer.postal_code)
+		-- billing changed the address too and hasn't sent it to CRM yet
+		AND EXISTS (
+			SELECT 1
+			FROM customer_change AS billing_change
+			WHERE
+				billing_change.customer_id = crm_row."CustomerID"
+				AND billing_change.change_id > coalesce(p_billing_since, 0)
+				AND billing_change.source = 'user'
+				AND billing_change.changed_cols && ARRAY['address_line1', 'address_line2', 'postal_code']
+		)
+		-- already logged and still open
+		AND NOT EXISTS (
+			SELECT 1
+			FROM sync_conflict AS open_conflict
+			WHERE
+				open_conflict.customer_id = crm_row."CustomerID"
+				AND open_conflict.resolved_at IS NULL
+		);
+
 
 	WITH crm_change AS (
 		SELECT
@@ -90,14 +140,20 @@ BEGIN
 		  , crm_change."CustomerName"
 		  , crm_change."PhoneNumber"
 		  , crm_change."WebsiteURL"
-		  , crm_change."AddressLine1"
-		  , crm_change."AddressLine2"
-		  , crm_change."PostalCode"
+		  -- open conflict: billing keeps its address until someone resolves it
+		  , CASE WHEN open_conflict.customer_id IS NULL THEN crm_change."AddressLine1" ELSE billing_customer.address_line1 END
+		  , CASE WHEN open_conflict.customer_id IS NULL THEN crm_change."AddressLine2" ELSE billing_customer.address_line2 END
+		  , CASE WHEN open_conflict.customer_id IS NULL THEN crm_change."PostalCode" ELSE billing_customer.postal_code END
 		  , crm_change."CreditLimit"
 		  , crm_change."IsOnCreditHold"
 		  , crm_change."PaymentDays"
 		FROM
 			crm_change
+		LEFT JOIN customer AS billing_customer
+			ON billing_customer.customer_id = crm_change."CustomerID"
+		LEFT JOIN sync_conflict AS open_conflict
+			ON open_conflict.customer_id = crm_change."CustomerID"
+			AND open_conflict.resolved_at IS NULL
 		WHERE
 			crm_change."op" != 'D'
 		-- existing row: take only CRM-owned and shared fields, billing keeps its credit fields
@@ -142,4 +198,3 @@ BEGIN
 
 END
 $$;
-DO $$ BEGIN RAISE NOTICE 'done creating function apply_customers'; END $$

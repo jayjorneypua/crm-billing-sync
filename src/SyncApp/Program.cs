@@ -32,8 +32,10 @@ void CrmToBilling()
     }
 
     // upsert + watermark move happen in one function call = one transaction
-    using NpgsqlCommand apply = new NpgsqlCommand("SELECT apply_customers(@changes, @to)", billing);
+    using NpgsqlCommand apply = new NpgsqlCommand("SELECT apply_customers(@changes, @to, @billing_since)", billing);
     apply.Parameters.Add("changes", NpgsqlDbType.Jsonb).Value = ToDbValue(batch.Changes);
+    // billing changes CRM hasn't received yet, needed to spot conflicts
+    apply.Parameters.Add("billing_since", NpgsqlDbType.Bigint).Value = ToDbValue(GetCrmWatermark());
     apply.Parameters.Add("to", NpgsqlDbType.Bigint).Value = batch.To;
     int rows = Convert.ToInt32(apply.ExecuteScalar());
 

@@ -81,7 +81,21 @@ AS BEGIN
 		  , CreditLimit		decimal(18,2)
 		  , IsOnCreditHold	bit
 		  , PaymentDays		int
+		  , HoldShared		bit
 		)
+
+	-- open conflict in billing: CRM keeps its address until someone resolves it
+	UPDATE BillingChange
+	SET
+		AddressLine1	= Customer.AddressLine1
+	  , AddressLine2	= Customer.AddressLine2
+	  , PostalCode		= Customer.PostalCode
+	FROM
+		#BillingChange AS BillingChange
+	JOIN dbo.Customer AS Customer
+		ON Customer.CustomerID = BillingChange.CustomerID
+	WHERE
+		BillingChange.HoldShared = 1
 
 	-- customer writes and the watermark must land together
 	BEGIN TRANSACTION;
