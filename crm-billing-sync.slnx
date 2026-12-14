@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="src/Simulator/Simulator.csproj" Id="55d55414-e4f3-4ab2-90ce-49f75b045f19" />
   <Project Path="src/SyncApp/SyncApp.csproj" Id="3bc5ede2-3ed4-40a3-8b5a-1f6f413a9b49" />
 </Solution>
