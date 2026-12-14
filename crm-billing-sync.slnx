@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="src/MatchCheck/MatchCheck.csproj" Id="149f1d46-7dde-4f6a-81f7-bd5927ca7c6d" />
   <Project Path="src/Simulator/Simulator.csproj" Id="55d55414-e4f3-4ab2-90ce-49f75b045f19" />
   <Project Path="src/SyncApp/SyncApp.csproj" Id="3bc5ede2-3ed4-40a3-8b5a-1f6f413a9b49" />
 </Solution>
