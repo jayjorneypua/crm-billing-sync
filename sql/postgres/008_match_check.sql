@@ -1,6 +1,7 @@
 DROP FUNCTION IF EXISTS get_check_rows(bigint, bigint);
 DROP FUNCTION IF EXISTS check_segment(bigint, bigint);
 DROP FUNCTION IF EXISTS get_held_customers();
+DROP FUNCTION IF EXISTS get_id_range();
 DROP VIEW IF EXISTS customer_check_row;
 
 -- shared fields as the agreed text both sides build the same way
@@ -123,5 +124,18 @@ LANGUAGE plpgsql STABLE AS $$ BEGIN
 		sync_conflict
 	WHERE
 		sync_conflict.resolved_at IS NULL;
+END
+$$;
+
+-- lowest and highest customer ID, so the check can start with 10 segments
+CREATE FUNCTION get_id_range ()
+RETURNS TABLE (min_id integer, max_id integer)
+LANGUAGE plpgsql STABLE AS $$ BEGIN
+	RETURN QUERY
+	SELECT
+		min(customer.customer_id)
+	  , max(customer.customer_id)
+	FROM
+		customer;
 END
 $$;

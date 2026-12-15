@@ -24,13 +24,14 @@ int rowsCompared = 0;
 int mismatches = 0;
 int heldFound = 0;
 
-// one call per side for the whole table, only drill down when they differ
-Segment crmAll = CrmSegment(long.MinValue, long.MaxValue);
-Segment billingAll = BillingSegment(long.MinValue, long.MaxValue);
-if (SameSegment(crmAll, billingAll) == false)
+// start straight at 10 segments over the ID range both sides cover
+(long MinID, long MaxID) crmRange = CrmIdRange();
+(long MinID, long MaxID) billingRange = BillingIdRange();
+long from = Math.Min(crmRange.MinID, billingRange.MinID);
+long to = Math.Max(crmRange.MaxID, billingRange.MaxID) + 1;
+// both tables empty = nothing to check
+if (from < to)
 {
-    long from = Math.Min(crmAll.MinID, billingAll.MinID);
-    long to = Math.Max(crmAll.MaxID, billingAll.MaxID) + 1;
     Narrow(from, to);
 }
 
@@ -42,7 +43,13 @@ if (mismatches > 0)
 
 void CheckRange(long from, long to)
 {
-    if (SameSegment(CrmSegment(from, to), BillingSegment(from, to)))
+    // both databases hash at the same time, each on its own connection
+    Task<Segment> crmTask = Task.Run(() => CrmSegment(from, to));
+    Task<Segment> billingTask = Task.Run(() => BillingSegment(from, to));
+    Task.WaitAll(crmTask, billingTask);
+    segmentChecks += 2;
+
+    if (SameSegment(crmTask.Result, billingTask.Result))
     {
         return;
     }
@@ -72,7 +79,6 @@ bool SameSegment(Segment crmSegment, Segment billingSegment)
 
 Segment CrmSegment(long from, long to)
 {
-    segmentChecks++;
     using SqlCommand command = new SqlCommand("sync.CheckSegment", crm);
     command.CommandType = CommandType.StoredProcedure;
     command.Parameters.Add("@FromID", SqlDbType.BigInt).Value = from;
@@ -84,13 +90,39 @@ Segment CrmSegment(long from, long to)
 
 Segment BillingSegment(long from, long to)
 {
-    segmentChecks++;
     using NpgsqlCommand command = new NpgsqlCommand("SELECT * FROM check_segment(@from, @to)", billing);
     command.Parameters.AddWithValue("from", from);
     command.Parameters.AddWithValue("to", to);
     using NpgsqlDataReader reader = command.ExecuteReader();
     reader.Read();
     return ReadSegment(reader);
+}
+
+(long MinID, long MaxID) CrmIdRange()
+{
+    using SqlCommand command = new SqlCommand("sync.GetIdRange", crm);
+    command.CommandType = CommandType.StoredProcedure;
+    using SqlDataReader reader = command.ExecuteReader();
+    reader.Read();
+    return ReadIdRange(reader);
+}
+
+(long MinID, long MaxID) BillingIdRange()
+{
+    using NpgsqlCommand command = new NpgsqlCommand("SELECT * FROM get_id_range()", billing);
+    using NpgsqlDataReader reader = command.ExecuteReader();
+    reader.Read();
+    return ReadIdRange(reader);
+}
+
+(long MinID, long MaxID) ReadIdRange(IDataRecord record)
+{
+    // empty table: values set so Math.Min/Max ignore this side
+    if (record.IsDBNull(0))
+    {
+        return (long.MaxValue, long.MinValue);
+    }
+    return (Convert.ToInt64(record.GetValue(0)), Convert.ToInt64(record.GetValue(1)));
 }
 
 Segment ReadSegment(IDataRecord record)

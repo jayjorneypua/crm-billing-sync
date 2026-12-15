@@ -1,6 +1,24 @@
 USE SyncCrm
 GO
 
+IF OBJECT_ID(N'sync.GetIdRange') IS NOT NULL BEGIN
+	DROP PROCEDURE sync.GetIdRange
+END
+GO
+
+-- lowest and highest customer ID, so the check can start with 10 segments
+CREATE PROCEDURE sync.GetIdRange
+AS BEGIN
+	SET NOCOUNT ON
+
+	SELECT
+		MIN(Customer.CustomerID) AS MinID
+	  , MAX(Customer.CustomerID) AS MaxID
+	FROM
+		dbo.Customer AS Customer
+END
+GO
+
 IF OBJECT_ID(N'sync.GetCheckRows') IS NOT NULL BEGIN
 	DROP PROCEDURE sync.GetCheckRows
 END
