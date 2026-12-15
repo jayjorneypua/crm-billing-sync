@@ -3,7 +3,8 @@ using Microsoft.Data.SqlClient;
 using Npgsql;
 using NpgsqlTypes;
 
-const string CrmConnectionString = "Server=localhost;Database=SyncCrm;Integrated Security=true;TrustServerCertificate=true";
+// CI sets CRM_CONNECTION_STRING (SQL login on Linux), local runs fall back to Windows login
+string CrmConnectionString = Environment.GetEnvironmentVariable("CRM_CONNECTION_STRING") ?? "Server=localhost;Database=SyncCrm;Integrated Security=true;TrustServerCertificate=true";
 const string BillingConnectionString = "Host=localhost;Database=billing;Username=postgres";
 
 using SqlConnection crm = new SqlConnection(CrmConnectionString);
