@@ -17,29 +17,48 @@ BillingToCrm();
 void CrmToBilling()
 {
     long? since = GetBillingWatermark();
-
-    (long To, string? Changes) batch;
-    try
-    {
-        batch = GetCrmChanges(since);
-    }
-    catch (SqlException ex) when (ex.Number == 50001)
-    {
-        // change tracking history was cleaned up, start over with a full load
-        Console.WriteLine("history gone, doing a full load");
-        since = null;
-        batch = GetCrmChanges(null);
-    }
-
-    // upsert + watermark move happen in one function call = one transaction
-    using NpgsqlCommand apply = new NpgsqlCommand("SELECT apply_customers(@changes, @to, @billing_since)", billing);
-    apply.Parameters.Add("changes", NpgsqlDbType.Jsonb).Value = ToDbValue(batch.Changes);
     // billing changes CRM hasn't received yet, needed to spot conflicts
-    apply.Parameters.Add("billing_since", NpgsqlDbType.Bigint).Value = ToDbValue(GetCrmWatermark());
-    apply.Parameters.Add("to", NpgsqlDbType.Bigint).Value = batch.To;
-    int rows = Convert.ToInt32(apply.ExecuteScalar());
+    object billingSince = ToDbValue(GetCrmWatermark());
 
-    Console.WriteLine($"crm_to_billing: since {Describe(since)}, to {batch.To}, rows {rows}");
+    long? to = null;
+    int afterCustomerID = 0;
+    int rows = 0;
+
+    // all pages in one transaction, a crash halfway leaves the watermark where it was
+    using NpgsqlTransaction transaction = billing.BeginTransaction();
+    while (true)
+    {
+        (long To, string? Changes, int? LastCustomerID) page;
+        try
+        {
+            page = GetCrmChanges(since, to, afterCustomerID);
+        }
+        catch (SqlException ex) when (ex.Number == 50001)
+        {
+            // change tracking history was cleaned up, start over with a full load
+            Console.WriteLine("history gone, doing a full load");
+            since = null;
+            afterCustomerID = 0;
+            page = GetCrmChanges(null, null, 0);
+        }
+        to = page.To;
+
+        using NpgsqlCommand apply = new NpgsqlCommand("SELECT apply_customers(@changes, @to, @billing_since)", billing, transaction);
+        apply.Parameters.Add("changes", NpgsqlDbType.Jsonb).Value = ToDbValue(page.Changes);
+        apply.Parameters.Add("to", NpgsqlDbType.Bigint).Value = page.To;
+        apply.Parameters.Add("billing_since", NpgsqlDbType.Bigint).Value = billingSince;
+        rows += Convert.ToInt32(apply.ExecuteScalar());
+
+        // no last ID = that was the last page
+        if (page.LastCustomerID.HasValue == false)
+        {
+            break;
+        }
+        afterCustomerID = page.LastCustomerID.Value;
+    }
+    transaction.Commit();
+
+    Console.WriteLine($"crm_to_billing: since {Describe(since)}, to {to}, rows {rows}");
 }
 
 void BillingToCrm()
@@ -96,17 +115,26 @@ long? GetCrmWatermark()
     return (long)lastParam.Value;
 }
 
-(long To, string? Changes) GetCrmChanges(long? sinceVersion)
+(long To, string? Changes, int? LastCustomerID) GetCrmChanges(long? sinceVersion, long? toVersion, int afterCustomerID)
 {
     using SqlCommand command = new SqlCommand("sync.GetCustomerChanges", crm);
+    // first page parks every pending change, at 1M rows that takes longer than the 30s default
+    command.CommandTimeout = 600;
     command.CommandType = CommandType.StoredProcedure;
     command.Parameters.Add("@Since", SqlDbType.BigInt).Value = ToDbValue(sinceVersion);
 
+    // NULL on the first page, the proc sets it, later pages send it back
     SqlParameter toParam = command.Parameters.Add("@To", SqlDbType.BigInt);
-    toParam.Direction = ParameterDirection.Output;
+    toParam.Direction = ParameterDirection.InputOutput;
+    toParam.Value = ToDbValue(toVersion);
 
     SqlParameter changesParam = command.Parameters.Add("@Changes", SqlDbType.NVarChar, -1);
     changesParam.Direction = ParameterDirection.Output;
+
+    command.Parameters.Add("@AfterCustomerID", SqlDbType.Int).Value = afterCustomerID;
+
+    SqlParameter lastParam = command.Parameters.Add("@LastCustomerID", SqlDbType.Int);
+    lastParam.Direction = ParameterDirection.Output;
 
     command.ExecuteNonQuery();
 
@@ -115,7 +143,13 @@ long? GetCrmWatermark()
     {
         changes = (string)changesParam.Value;
     }
-    return ((long)toParam.Value, changes);
+
+    int? lastCustomerID = null;
+    if (lastParam.Value != DBNull.Value)
+    {
+        lastCustomerID = (int)lastParam.Value;
+    }
+    return ((long)toParam.Value, changes, lastCustomerID);
 }
 
 object ToDbValue(object? value)
