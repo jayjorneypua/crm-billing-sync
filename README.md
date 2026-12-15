@@ -3,6 +3,7 @@
 ![ci](https://github.com/jayjorneypua/crm-billing-sync/actions/workflows/ci.yml/badge.svg)
 
 Two-way, near-real-time sync of customers between a CRM on **SQL Server 2025** and a billing system on **PostgreSQL 18**, with conflict detection, a cross-database match check, and a 1M-row scale test.
+Built by Jay Jorney Pua with Claude (Anthropic): design, code and testing done together.
 
 ## Why
 
